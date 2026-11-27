@@ -227,7 +227,11 @@ const renderer = new THREE.WebGLRenderer({ antialias: false });   // (the scene'
 renderer.debug.checkShaderErrors = !!navigator.webdriver;          // checking forces each new shader to finish compiling there and then (a hitch); on for the tests only
 renderer.setSize(innerWidth, innerHeight);
 const LOWMEM = document.documentElement.classList.contains("touch");   // phones / tablets (touch.js): iOS caps a page's canvas memory, so go lighter
-renderer.setPixelRatio(Math.min(devicePixelRatio, LOWMEM ? 1.5 : 2));
+// how many pixels per screen point it draws: one, unless the SHARP PICTURE setting's on (then the screen's own, up to 2). A Retina
+// screen at 2 is four times the pixels for every pass after (the bloom, the shading in corners, the film grade), and that was
+// most of a frame
+const pixelRatioWanted = sharp => Math.min(devicePixelRatio, sharp ? (LOWMEM ? 1.5 : 2) : 1);
+renderer.setPixelRatio(pixelRatioWanted((() => { try { return !!JSON.parse(localStorage.getItem("jellybuster-settings"))?.sharp; } catch { return false; } })()));
 document.body.appendChild(renderer.domElement);
 // ---------------- TV light (shader side) ----------------
 // The big screen lights the room as a 3x3 grid of colored patches (one per
@@ -410,6 +414,13 @@ if (uTvGain > 0.0 && vTvPos.x > uTvRoom.x && vTvPos.x < uTvRoom.y && vTvPos.y < 
   vec3 tvC = vTvPos - uTvZoneP[4];   // fake bounce: a dim screen-tinted fill so shadows aren't pitch black
   reflectedLight.directDiffuse += (uTvGain * tvE + uTvAmb / (1.0 + 0.04 * dot(tvC, tvC))) * BRDF_Lambert(diffuseColor.rgb);
 }`;
+// three's lights, with the outdoor spotlights (the lot's poles, the wall packs: dark by day, but worked out for every pixel all the
+// same) passed over for what's well inside the store or Tony's, where none of them reaches
+const SPOTS_IN_GLSL = `bool spotsOff(vec3 P) { return (P.x > -7.35 && P.x < 10.8 && P.z > 0.2 && P.z < 34.7 && P.y < 3.6) || (P.x > -7.35 && P.x < 1.7 && P.z > 35.5 && P.z < 48.2 && P.y < 6.0)
+    || (P.x > 13.5 && P.x < 20.5 && P.z > 0.5 && P.z < 13.5 && P.y < 3.9); }`;
+const LIGHTS_BEGIN = (() => { const c = THREE.ShaderChunk.lights_fragment_begin, a = c.indexOf("#if ( NUM_SPOT_LIGHTS > 0 ) && defined( RE_Direct )"),
+  u0 = c.indexOf("#pragma unroll_loop_start", a), u1 = c.indexOf("#pragma unroll_loop_end", u0) + "#pragma unroll_loop_end".length;
+  return a < 0 || u0 < 0 ? c : c.slice(0, u0) + "if (!spotsOff(vTvPos)) {\n" + c.slice(u0, u1) + "\n}" + c.slice(u1); })();
 for (const M of [THREE.MeshLambertMaterial, THREE.MeshPhongMaterial]) M.prototype.onBeforeCompile = shader => {
   Object.assign(shader.uniforms, TVU);
   shader.vertexShader = shader.vertexShader
@@ -428,8 +439,9 @@ for (const M of [THREE.MeshLambertMaterial, THREE.MeshPhongMaterial]) M.prototyp
       uniform vec4 uSpillP[8], uSpillC[8], uSpillB[8], uSpillD[8]; uniform int uSpillN;
       uniform vec2 uFrontL; uniform highp sampler2DShadow uSunMap; uniform mat4 uSunMat; uniform float uSunK, uSunIsDay, uSunTexel;
       uniform vec3 uInSky, uInGround, uInAmb, uInDirC, uInDir, uSunSky, uSunGround, uSunC, uSunDir, uMoonSky, uMoonGround, uMoonC, uMoonDir, uDayC, uNightC, uFogC; uniform float uFogD, uFogCam;`)
+    .replace("#include <lights_fragment_begin>", LIGHTS_BEGIN)
     .replace("#include <lights_fragment_end>", "#include <lights_fragment_end>\nfloat tvOut = 0.0;\n" + ROOM_FRAG + TV_FRAG)
-    .replace("void main() {", TROFFER_GLSL + "\nvoid main() {")
+    .replace("void main() {", TROFFER_GLSL + "\n" + SPOTS_IN_GLSL + "\nvoid main() {")
     .replace("#include <fog_fragment>", `#include <fog_fragment>
       if ((tvOut > 0.5 || uFogCam > 0.5) && uFogD > 0.0) gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogC, 1.0 - exp(-length(vTvPos - cameraPosition) * uFogD));   // outdoors only: the fog's out there`);
 };
@@ -767,7 +779,7 @@ const SLOTS = 3, slotKey = n => n === 1 ? "jellybuster-save" : `jellybuster-save
 const SLOT = (() => { try { const n = +localStorage.getItem("jellybuster-slot"); return n >= 1 && n <= SLOTS ? n : 1; } catch { return 1; } })();
 const SAVE_KEY = slotKey(SLOT);
 // settings (per browser, not per store): see the title menu's SETTINGS
-const SETTINGS = { sound: 100, sens: 100, invertY: false, shiftMin: 21, aa: !LOWMEM, shadows: !LOWMEM, ao: !LOWMEM, film: true, ...(() => { try { return JSON.parse(localStorage.getItem("jellybuster-settings")) || {}; } catch { return {}; } })() };
+const SETTINGS = { sound: 100, sens: 100, invertY: false, shiftMin: 21, sharp: false, aa: !LOWMEM, shadows: !LOWMEM, ao: !LOWMEM, film: true, ...(() => { try { return JSON.parse(localStorage.getItem("jellybuster-settings")) || {}; } catch { return {}; } })() };
 const SAVE_V = 3;                            // v1 keyed tapes by id (every season of a show shares it); v2 by catalog position (shifts when tapes are added)
 // a guest (see store/together.js): joined somebody else's game, so a customer in a store of the moment that's never saved. { who: the host, offer: till it's been answered }
 const GUEST = (() => { try { return JSON.parse(sessionStorage.getItem("jellybuster-guest")); } catch { return null; } })();
